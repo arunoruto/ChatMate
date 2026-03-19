@@ -1,0 +1,95 @@
+<script lang="ts">
+	import { gameStore } from '$lib/stores/game';
+	import { sessionStore } from '$lib/stores/session';
+
+	const game = $derived($gameStore);
+	const session = $derived($sessionStore);
+
+	function resetGame() {
+		if (session.started) {
+			const confirmed = window.confirm('Reset current game and unlock settings?');
+			if (!confirmed) {
+				return;
+			}
+		}
+
+		gameStore.reset();
+		sessionStore.stop();
+	}
+
+	function undoMove() {
+		if (!session.started) {
+			return;
+		}
+		gameStore.undo();
+	}
+
+	function flipBoard() {
+		if (!session.started) {
+			return;
+		}
+		gameStore.flipOrientation();
+	}
+
+	function startGame() {
+		sessionStore.start();
+	}
+
+	function stopGame() {
+		const confirmed = window.confirm('Stop the current game and unlock settings?');
+		if (!confirmed) {
+			return;
+		}
+
+		sessionStore.stop();
+	}
+</script>
+
+<section class="rounded-2xl border border-zinc-300/70 bg-white/80 p-4 shadow-lg shadow-zinc-900/5 backdrop-blur">
+	<h2 class="font-display text-lg text-zinc-900">Game Controls</h2>
+	<p class="mt-1 text-sm text-zinc-600">Manage board state while engine and coach integrations are added.</p>
+
+	<div class="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+		{#if !session.started}
+			<button
+				type="button"
+				onclick={startGame}
+				class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 sm:col-span-3"
+			>
+				Play (Lock Settings)
+			</button>
+		{:else}
+			<button
+				type="button"
+				onclick={stopGame}
+				class="rounded-lg bg-zinc-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-700 sm:col-span-3"
+			>
+				Stop (Unlock Settings)
+			</button>
+		{/if}
+
+		<button
+			type="button"
+			class="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-800"
+			onclick={undoMove}
+			disabled={!session.started || game.history.length === 0}
+		>
+			Undo
+		</button>
+		<button
+			type="button"
+			class="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-500"
+			onclick={flipBoard}
+			disabled={!session.started}
+		>
+			Flip
+		</button>
+		<button
+			type="button"
+			class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-500"
+			onclick={resetGame}
+		>
+			Reset
+		</button>
+	</div>
+</section>

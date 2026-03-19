@@ -1,0 +1,1 @@
+../devenv-opencode/src/modules/services/opencode.nix

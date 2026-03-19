@@ -1,0 +1,17 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+	color-scheme: light;
+}
+
+body {
+	@apply min-h-screen bg-gradient-to-br from-amber-50 via-stone-100 to-zinc-200 font-body text-zinc-900 antialiased;
+}
+
+#app {
+	@apply min-h-screen;
+}
