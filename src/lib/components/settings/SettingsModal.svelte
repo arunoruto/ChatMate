@@ -24,6 +24,8 @@
 	let tokenInput = $state('');
 	let promptTemplateInput = $state('');
 	let showToken = $state(false);
+	let playerColorChoiceInput = $state<'white' | 'black' | 'random'>('random');
+	let showTopMovesInput = $state(false);
 
 	$effect(() => {
 		depthInput = engine.depth;
@@ -39,6 +41,8 @@
 		selectedModel = coach.model ?? '';
 		tokenInput = coach.token;
 		promptTemplateInput = coach.promptTemplate;
+		playerColorChoiceInput = session.playerColorChoice;
+		showTopMovesInput = session.showTopMoves;
 	});
 
 	function closeModal() {
@@ -91,6 +95,8 @@
 		engineStore.setMultiPv(multiPvInput);
 		engineStore.setLimitStrength(limitStrengthInput);
 		engineStore.setElo(eloInput);
+		sessionStore.setPlayerColorChoice(playerColorChoiceInput);
+		sessionStore.setShowTopMoves(showTopMovesInput);
 
 		const normalizedUrl = apiBaseUrlInput.trim() || 'http://127.0.0.1:11434';
 		const urlChanged = normalizedUrl !== coach.baseUrl;
@@ -164,6 +170,34 @@
 			{/if}
 
 			<div class={`mt-4 grid gap-4 lg:grid-cols-2 ${settingsLocked ? 'cursor-not-allowed opacity-65' : ''}`}>
+				<div class="lg:col-span-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3">
+					<h3 class="font-display text-sm text-zinc-900">Match Setup</h3>
+					<div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+						<label class="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-xs text-zinc-600">
+							Player Color
+							<select
+								bind:value={playerColorChoiceInput}
+								disabled={settingsLocked}
+								class="mt-1 w-full rounded border-zinc-300 px-2 py-1 text-sm text-zinc-900 disabled:cursor-not-allowed disabled:bg-zinc-100"
+							>
+								<option value="white">White</option>
+								<option value="black">Black</option>
+								<option value="random">Random</option>
+							</select>
+						</label>
+
+						<label class="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-xs text-zinc-600">
+							Show top move suggestions
+							<input
+								type="checkbox"
+								bind:checked={showTopMovesInput}
+								disabled={settingsLocked}
+								class="mt-2 h-4 w-4 rounded border-zinc-300 disabled:cursor-not-allowed"
+							/>
+						</label>
+					</div>
+				</div>
+
 				<div class="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
 					<h3 class="font-display text-sm text-zinc-900">Engine (Stockfish)</h3>
 					<div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">

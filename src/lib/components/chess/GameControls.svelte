@@ -32,7 +32,8 @@
 	}
 
 	function startGame() {
-		sessionStore.start();
+		const playerColor = sessionStore.start();
+		gameStore.setOrientation(playerColor);
 	}
 
 	function stopGame() {

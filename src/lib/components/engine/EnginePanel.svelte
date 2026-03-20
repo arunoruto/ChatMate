@@ -92,7 +92,9 @@
 			<p class="text-xs uppercase tracking-wide text-zinc-500">Top Lines</p>
 			<p class="text-[11px] text-zinc-500">Scores shown from White POV</p>
 		</div>
-		{#if engine.analysis?.lines?.length}
+		{#if !session.showTopMoves}
+			<p class="mt-2 text-xs text-zinc-500">Hidden during play. Enable "Show top move suggestions" in Settings.</p>
+		{:else if engine.analysis?.lines?.length}
 			<ol class="mt-2 space-y-2">
 				{#each engine.analysis.lines as line, index (line.multipv)}
 					<li class="rounded border border-zinc-200/80 bg-white px-2 py-2" style={`border-left: 4px solid ${engineLineColor(index)}`}>

@@ -30,6 +30,9 @@ export const gameStore = {
 	flipOrientation() {
 		set(service.flipOrientation());
 	},
+	setOrientation(orientation: 'white' | 'black') {
+		set(service.setOrientation(orientation));
+	},
 	refresh() {
 		sync();
 	}

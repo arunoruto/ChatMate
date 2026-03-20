@@ -132,6 +132,11 @@ export class ChessGameService {
 		return this.getState();
 	}
 
+	setOrientation(orientation: 'white' | 'black'): GameState {
+		this.orientation = orientation;
+		return this.getState();
+	}
+
 	private clearSelection() {
 		this.selectedSquare = null;
 		this.legalTargets = [];

@@ -116,6 +116,10 @@
 	}
 
 	const recommendedMoves = $derived.by(() => {
+		if (!session.showTopMoves) {
+			return [] as RecommendedMove[];
+		}
+
 		const lineMoves =
 			engine.analysis?.lines
 				.map((line) => line.pv[0]?.trim().toLowerCase() ?? '')
