@@ -61,6 +61,29 @@ Model discovery:
 
 This app is configured with `@sveltejs/adapter-static` for static hosting (including GitHub Pages).
 
+## Ollama tunnel session (devenv)
+
+Two devenv processes are configured for hosted-session usage:
+
+- `ollama-public`: runs `ollama serve` with network/CORS settings for GitHub Pages and local dev.
+- `ollama-tunnel`: runs a Cloudflare quick tunnel to `http://127.0.0.1:$OLLAMA_PORT`.
+
+The devenv shell uses `OLLAMA_PORT=11435` by default to avoid clashing with a system Ollama instance on `11434`.
+
+Start them with:
+
+```sh
+devenv up ollama-public ollama-tunnel
+```
+
+Then copy the printed `https://...trycloudflare.com` URL and set it as the Coach API base URL in ChatMate settings.
+
+Notes:
+
+- Keep the base URL without `/v1`.
+- If model listing fails, you can enter model name manually.
+- Stop the session when done (Ctrl+C in the process terminal).
+
 ## CI, release, and deployment
 
 The repository includes GitHub Actions workflows:
