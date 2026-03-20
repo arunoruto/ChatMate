@@ -35,6 +35,8 @@
 	},
 	"dependencies": {
 		"chess.js": "^1.4.0",
+		"dompurify": "^3.3.3",
+		"marked": "^17.0.4",
 		"ollama": "^0.6.3",
 		"stockfish": "^18.0.5"
 	}

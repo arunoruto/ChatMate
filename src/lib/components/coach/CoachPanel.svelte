@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { coachStore } from '$lib/stores/coach';
 	import { sessionStore } from '$lib/stores/session';
+	import { renderMarkdown } from '$lib/utils/markdown';
 
 	const coach = $derived($coachStore);
 	const session = $derived($sessionStore);
@@ -75,6 +76,13 @@
 	}
 
 	const parsedSections = $derived.by(() => parseCoachSections(coach.analysis));
+	const renderedSections = $derived.by(() =>
+		parsedSections.map((section) => ({
+			...section,
+			html: renderMarkdown(section.body)
+		}))
+	);
+	const fallbackMarkdownHtml = $derived.by(() => renderMarkdown(coach.analysis));
 </script>
 
 <section class="rounded-2xl border border-blue-200/70 bg-gradient-to-br from-blue-50/90 via-white to-cyan-50/80 p-4 shadow-lg shadow-blue-900/5">
@@ -107,19 +115,19 @@
 
 	<div class="mt-3 max-h-[30rem] overflow-y-auto rounded-lg border border-blue-200/80 bg-white/80 px-3 py-3">
 		{#if coach.analysis}
-			{#if parsedSections.length}
+			{#if renderedSections.length}
 				<div class="space-y-3 pr-1">
-					{#each parsedSections as section, index (section.heading)}
+					{#each renderedSections as section, index (section.heading)}
 						<article class={`rounded-lg border px-3 py-3 ${sectionStyles[index % sectionStyles.length]}`}>
 							<h3 class="font-display text-sm font-semibold text-zinc-900">{section.heading}</h3>
-							<p class="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-zinc-800">{section.body}</p>
+							<div class="prose prose-sm mt-1 max-w-none text-zinc-800">{@html section.html}</div>
 						</article>
 					{/each}
 				</div>
 			{:else}
 				<article class="rounded-lg border border-blue-200 bg-blue-50/55 px-3 py-3">
 					<h3 class="font-display text-sm font-semibold text-zinc-900">Coach analysis</h3>
-					<p class="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-zinc-800">{coach.analysis}</p>
+					<div class="prose prose-sm mt-1 max-w-none text-zinc-800">{@html fallbackMarkdownHtml}</div>
 				</article>
 			{/if}
 		{:else}
