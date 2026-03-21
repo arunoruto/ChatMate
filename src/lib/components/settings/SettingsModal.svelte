@@ -26,6 +26,8 @@
 	let showToken = $state(false);
 	let playerColorChoiceInput = $state<'white' | 'black' | 'random'>('random');
 	let showTopMovesInput = $state(false);
+	let appModeInput = $state<'training' | 'analysis'>('training');
+	let trainingPhaseInput = $state<'move' | 'look'>('move');
 
 	$effect(() => {
 		depthInput = engine.depth;
@@ -43,6 +45,8 @@
 		promptTemplateInput = coach.promptTemplate;
 		playerColorChoiceInput = session.playerColorChoice;
 		showTopMovesInput = session.showTopMoves;
+		appModeInput = session.appMode;
+		trainingPhaseInput = session.trainingPhase;
 	});
 
 	function closeModal() {
@@ -97,6 +101,8 @@
 		engineStore.setElo(eloInput);
 		sessionStore.setPlayerColorChoice(playerColorChoiceInput);
 		sessionStore.setShowTopMoves(showTopMovesInput);
+		sessionStore.setAppMode(appModeInput);
+		sessionStore.setTrainingPhase(trainingPhaseInput);
 
 		const normalizedUrl = apiBaseUrlInput.trim() || 'http://127.0.0.1:11434';
 		const urlChanged = normalizedUrl !== coach.baseUrl;
@@ -147,8 +153,9 @@
 			role="dialog"
 			aria-modal="true"
 			aria-label="Engine and coach settings"
-			class="relative z-10 w-full max-w-3xl rounded-2xl border border-zinc-300/80 bg-white p-4 shadow-2xl sm:p-5"
+			class="relative z-10 flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-300/80 bg-white p-4 shadow-2xl sm:p-5"
 		>
+			<div class="min-h-0 overflow-y-auto pr-1">
 			<div class="flex items-start justify-between gap-3">
 				<div>
 					<h2 class="font-display text-xl text-zinc-900">Settings</h2>
@@ -172,6 +179,32 @@
 			<div class={`mt-4 grid gap-4 lg:grid-cols-2 ${settingsLocked ? 'cursor-not-allowed opacity-65' : ''}`}>
 				<div class="lg:col-span-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3">
 					<h3 class="font-display text-sm text-zinc-900">Match Setup</h3>
+					<div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+						<label class="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-xs text-zinc-600">
+							App Mode
+							<select
+								bind:value={appModeInput}
+								disabled={settingsLocked}
+								class="mt-1 w-full rounded border-zinc-300 px-2 py-1 text-sm text-zinc-900 disabled:cursor-not-allowed disabled:bg-zinc-100"
+							>
+								<option value="training">Training</option>
+								<option value="analysis">Analysis</option>
+							</select>
+						</label>
+
+						<label class="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-xs text-zinc-600">
+							Training Phase
+							<select
+								bind:value={trainingPhaseInput}
+								disabled={settingsLocked || appModeInput !== 'training'}
+								class="mt-1 w-full rounded border-zinc-300 px-2 py-1 text-sm text-zinc-900 disabled:cursor-not-allowed disabled:bg-zinc-100"
+							>
+								<option value="move">Move</option>
+								<option value="look">Look</option>
+							</select>
+						</label>
+					</div>
+
 					<div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
 						<label class="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-xs text-zinc-600">
 							Player Color
@@ -415,6 +448,7 @@
 						<pre class="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap rounded bg-zinc-50 px-2 py-1 text-[11px] text-zinc-600">{previewTopLines}</pre>
 					</div>
 				</div>
+			</div>
 			</div>
 
 			<div class="mt-4 flex flex-wrap justify-end gap-2 border-t border-zinc-200 pt-3">

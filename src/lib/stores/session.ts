@@ -1,12 +1,20 @@
 import { writable } from 'svelte/store';
 
 export type PlayerColorChoice = 'white' | 'black' | 'random';
+export type AppMode = 'training' | 'analysis';
+export type TrainingPhase = 'move' | 'look';
 
 export interface SessionState {
 	started: boolean;
+	appMode: AppMode;
+	trainingPhase: TrainingPhase;
 	playerColorChoice: PlayerColorChoice;
 	playerColor: 'white' | 'black';
 	showTopMoves: boolean;
+	previewMove: {
+		from: string;
+		to: string;
+	} | null;
 	lastPlayerMoveReview: {
 		playedMove: string | null;
 		bestMove: string | null;
@@ -19,9 +27,12 @@ export interface SessionState {
 
 const initialState: SessionState = {
 	started: false,
+	appMode: 'training',
+	trainingPhase: 'move',
 	playerColorChoice: 'random',
 	playerColor: 'white',
 	showTopMoves: false,
+	previewMove: null,
 	lastPlayerMoveReview: null
 };
 
@@ -40,8 +51,20 @@ export const sessionStore = {
 	setPlayerColorChoice(choice: PlayerColorChoice) {
 		update((state) => ({ ...state, playerColorChoice: choice }));
 	},
+	setAppMode(appMode: AppMode) {
+		update((state) => ({ ...state, appMode }));
+	},
+	setTrainingPhase(trainingPhase: TrainingPhase) {
+		update((state) => ({ ...state, trainingPhase, previewMove: null }));
+	},
 	setShowTopMoves(showTopMoves: boolean) {
 		update((state) => ({ ...state, showTopMoves }));
+	},
+	setPreviewMove(previewMove: SessionState['previewMove']) {
+		update((state) => ({ ...state, previewMove }));
+	},
+	clearPreviewMove() {
+		update((state) => ({ ...state, previewMove: null }));
 	},
 	setLastPlayerMoveReview(review: SessionState['lastPlayerMoveReview']) {
 		update((state) => ({ ...state, lastPlayerMoveReview: review }));
@@ -54,6 +77,7 @@ export const sessionStore = {
 				...state,
 				started: true,
 				playerColor: resolved,
+				previewMove: null,
 				lastPlayerMoveReview: null
 			};
 		});
@@ -64,6 +88,7 @@ export const sessionStore = {
 		update((state) => ({
 			...state,
 			started: false,
+			previewMove: null,
 			lastPlayerMoveReview: null
 		}));
 	},

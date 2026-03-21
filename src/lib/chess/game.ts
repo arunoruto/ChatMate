@@ -56,7 +56,12 @@ export class ChessGameService {
 	}
 
 	move(payload: MoveRequest): GameState {
-		const result = this.game.move(payload);
+		let result;
+		try {
+			result = this.game.move(payload);
+		} catch {
+			return this.getState();
+		}
 
 		if (!result) {
 			return this.getState();

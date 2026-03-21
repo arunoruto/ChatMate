@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { Chess } from 'chess.js';
 	import ChessBoard from '$lib/components/chess/ChessBoard.svelte';
 	import GameControls from '$lib/components/chess/GameControls.svelte';
 	import MoveQualityCard from '$lib/components/chess/MoveQualityCard.svelte';
@@ -8,10 +9,13 @@
 	import CoachPanel from '$lib/components/coach/CoachPanel.svelte';
 	import EnginePanel from '$lib/components/engine/EnginePanel.svelte';
 	import SettingsModal from '$lib/components/settings/SettingsModal.svelte';
+	import type { Square } from 'chess.js';
+	import { engineLineColor } from '$lib/engine/line-colors';
 	import { gameStore } from '$lib/stores/game';
 	import { engineStore } from '$lib/stores/engine';
 	import { coachStore } from '$lib/stores/coach';
 	import { sessionStore } from '$lib/stores/session';
+	import { analyzeWithStockfish } from '$lib/engine/client';
 
 	const game = $derived($gameStore);
 	const engine = $derived($engineStore);
@@ -22,7 +26,40 @@
 		bestMove: string | null;
 		candidates: string[];
 		scoreByMove: Record<string, number | null>;
+		opponentReplyByMove: Record<string, string | null>;
 	};
+
+	type PreviewReview = {
+		candidateMove: string;
+		evalLossCp: number | null;
+		quality: 'best' | 'good' | 'inaccuracy' | 'mistake';
+		opponentTopMoves: string[];
+	};
+
+	type PreviewOpponentLine = {
+		moveUci: string;
+		pv: string[];
+		depth: number;
+		scoreCp: number | null;
+		scoreMate: number | null;
+	};
+
+	type LookArrow = {
+		from: Square;
+		to: Square;
+		color: string;
+		index: number;
+	};
+
+	function buildPreviewFen(fen: string, move: { from: string; to: string }) {
+		try {
+			const chess = new Chess(fen);
+			chess.move({ from: move.from, to: move.to, promotion: 'q' });
+			return chess.fen();
+		} catch {
+			return null;
+		}
+	}
 
 	function normalizeToWhitePov(value: number, turnCode: 'w' | 'b') {
 		return turnCode === 'w' ? value : -value;
@@ -57,6 +94,31 @@
 		return 'mistake';
 	}
 
+	function computePreviewReview(
+		move: { from: string; to: string },
+		snapshot: PlayerTurnSnapshot | null
+	): PreviewReview | null {
+		if (!snapshot) {
+			return null;
+		}
+
+		const candidateMove = `${move.from}${move.to}`;
+		const bestMove = snapshot.bestMove?.slice(0, 4) ?? null;
+		const bestScore = bestMove ? snapshot.scoreByMove[bestMove] ?? null : null;
+		const candidateScore = snapshot.scoreByMove[candidateMove] ?? null;
+		const evalLossCp =
+			bestScore !== null && candidateScore !== null ? Math.max(0, bestScore - candidateScore) : null;
+
+		return {
+			candidateMove,
+			evalLossCp,
+			quality: qualityFromEvalLoss(evalLossCp),
+			opponentTopMoves: snapshot.opponentReplyByMove[candidateMove]
+				? [snapshot.opponentReplyByMove[candidateMove] as string]
+				: []
+		};
+	}
+
 	let lastAnalyzedFen = '';
 	let healthChecked = false;
 	let coachConfigured = false;
@@ -65,7 +127,62 @@
 	let previousHistoryLength = 0;
 	let lastAiMoveFen = '';
 	let lastReviewMoveIndex = -1;
+	let aiMoveInFlight = false;
 	let latestPlayerTurnSnapshot: PlayerTurnSnapshot | null = null;
+	let previewOpponentLines = $state<PreviewOpponentLine[]>([]);
+	let previewOpponentLoading = $state(false);
+	let previewOpponentRequestId = 0;
+	let previewOpponentTimer: ReturnType<typeof setTimeout> | null = null;
+	let hoveredLookArrowIndex = $state<number | null>(null);
+	let pinnedLookArrowIndex = $state<number | null>(null);
+	const highlightedLookArrowIndex = $derived.by(() => hoveredLookArrowIndex ?? pinnedLookArrowIndex);
+
+	const previewFen = $derived.by(() => {
+		if (!session.started || session.appMode !== 'training' || session.trainingPhase !== 'look') {
+			return null;
+		}
+
+		if (!session.previewMove) {
+			return null;
+		}
+
+		return buildPreviewFen(game.fen, session.previewMove);
+	});
+
+	const previewReview = $derived.by(() => {
+		if (!session.started || session.appMode !== 'training' || session.trainingPhase !== 'look') {
+			return null;
+		}
+
+		if (!session.previewMove) {
+			return null;
+		}
+
+		const baseReview = computePreviewReview(session.previewMove, latestPlayerTurnSnapshot);
+		if (!baseReview) {
+			return null;
+		}
+
+		if (previewOpponentLines.length > 0) {
+			return {
+				...baseReview,
+				opponentTopMoves: previewOpponentLines
+					.map((line) => line.moveUci)
+					.filter((move, index, all) => move.length >= 4 && all.indexOf(move) === index)
+			};
+		}
+
+		return baseReview;
+	});
+
+	const previewTurnCode = $derived.by<'w' | 'b'>(() => {
+		if (!previewFen) {
+			return game.status.turn;
+		}
+
+		const fenTurn = previewFen.split(' ')[1];
+		return fenTurn === 'b' ? 'b' : 'w';
+	});
 
 	$effect(() => {
 		if (healthChecked) {
@@ -91,9 +208,19 @@
 			lastCoachKey = '';
 			lastAiMoveFen = '';
 			lastReviewMoveIndex = -1;
+			aiMoveInFlight = false;
 			previousFen = game.fen;
 			previousHistoryLength = game.history.length;
 			latestPlayerTurnSnapshot = null;
+			previewOpponentLines = [];
+			previewOpponentLoading = false;
+			hoveredLookArrowIndex = null;
+			pinnedLookArrowIndex = null;
+			previewOpponentRequestId += 1;
+			if (previewOpponentTimer) {
+				clearTimeout(previewOpponentTimer);
+				previewOpponentTimer = null;
+			}
 			return;
 		}
 
@@ -108,6 +235,88 @@
 
 		lastAnalyzedFen = fen;
 		engineStore.analyzePosition(fen);
+	});
+
+	$effect(() => {
+		if (!previewFen) {
+			previewOpponentLines = [];
+			previewOpponentLoading = false;
+			hoveredLookArrowIndex = null;
+			pinnedLookArrowIndex = null;
+			if (previewOpponentTimer) {
+				clearTimeout(previewOpponentTimer);
+				previewOpponentTimer = null;
+			}
+			return;
+		}
+
+		const requestId = ++previewOpponentRequestId;
+		previewOpponentLines = [];
+		previewOpponentLoading = true;
+		hoveredLookArrowIndex = null;
+		pinnedLookArrowIndex = null;
+		if (previewOpponentTimer) {
+			clearTimeout(previewOpponentTimer);
+		}
+
+		previewOpponentTimer = setTimeout(() => {
+			void analyzeWithStockfish({
+				fen: previewFen,
+				depth: engine.depth,
+				movetimeMs: engine.movetimeMs,
+				multiPv: engine.multiPv,
+				limitStrength: engine.limitStrength,
+				elo: engine.elo
+			})
+				.then((analysis) => {
+					if (requestId !== previewOpponentRequestId) {
+						return;
+					}
+
+					previewOpponentLines = (analysis.lines ?? [])
+						.map((line) => {
+							const moveUci = line.pv[0]?.trim().toLowerCase() ?? '';
+							return {
+								moveUci,
+								pv: line.pv,
+								depth: line.depth,
+								scoreCp: line.scoreCp,
+								scoreMate: line.scoreMate
+							};
+						})
+						.filter(
+							(line, index, all) =>
+								line.moveUci.length >= 4 && all.findIndex((other) => other.moveUci === line.moveUci) === index
+						);
+					previewOpponentLoading = false;
+				})
+				.catch(() => {
+					if (requestId !== previewOpponentRequestId) {
+						return;
+					}
+
+					previewOpponentLines = [];
+					previewOpponentLoading = false;
+				});
+		}, 180);
+	});
+
+	const lookArrows = $derived.by(() => {
+		return previewOpponentLines.reduce<LookArrow[]>((acc, line, index) => {
+			const match = line.moveUci.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?$/);
+			if (!match) {
+				return acc;
+			}
+
+			acc.push({
+				from: match[1] as Square,
+				to: match[2] as Square,
+				color: engineLineColor(index),
+				index
+			});
+
+			return acc;
+		}, []);
 	});
 
 	$effect(() => {
@@ -129,6 +338,13 @@
 					const move = line.pv[0] ?? '';
 					return [move.slice(0, 4), lineScoreCp(line.scoreCp, line.scoreMate, game.status.turn)];
 				})
+			),
+			opponentReplyByMove: Object.fromEntries(
+				(engine.analysis.lines ?? []).map((line) => {
+					const move = (line.pv[0] ?? '').slice(0, 4);
+					const reply = line.pv[1] ?? null;
+					return [move, reply];
+				})
 			)
 		};
 	});
@@ -149,12 +365,24 @@
 			return;
 		}
 
+		if (engine.fen !== game.fen) {
+			return;
+		}
+
+		if (aiMoveInFlight) {
+			return;
+		}
+
 		if (lastAiMoveFen === game.fen) {
 			return;
 		}
 
+		aiMoveInFlight = true;
 		lastAiMoveFen = game.fen;
 		gameStore.moveUci(engine.analysis.bestMove);
+		queueMicrotask(() => {
+			aiMoveInFlight = false;
+		});
 	});
 
 	$effect(() => {
@@ -168,6 +396,8 @@
 			previousFen = game.fen;
 			return;
 		}
+
+		sessionStore.clearPreviewMove();
 
 		const lastMove = game.lastMove;
 		const moveIndex = historyLength;
@@ -239,6 +469,11 @@
 	});
 
 	onDestroy(() => {
+		if (previewOpponentTimer) {
+			clearTimeout(previewOpponentTimer);
+			previewOpponentTimer = null;
+		}
+		previewOpponentRequestId += 1;
 		engineStore.clear();
 		coachStore.clear();
 	});
@@ -247,7 +482,7 @@
 <main class="mx-auto min-h-screen w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
 	<section class="grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
 		<div class="space-y-4">
-			<ChessBoard />
+			<ChessBoard {lookArrows} {previewOpponentLoading} {highlightedLookArrowIndex} />
 			<GameControls />
 			<MoveHistory />
 			<SessionBanner />
@@ -269,7 +504,20 @@
 					</button>
 				</div>
 			</div>
-			<MoveQualityCard />
+			<MoveQualityCard
+				{previewReview}
+				{previewOpponentLines}
+				{previewTurnCode}
+				{previewOpponentLoading}
+				{pinnedLookArrowIndex}
+				{highlightedLookArrowIndex}
+				onHoverPreviewLine={(index) => {
+					hoveredLookArrowIndex = index;
+				}}
+				onTogglePinnedPreviewLine={(index) => {
+					pinnedLookArrowIndex = pinnedLookArrowIndex === index ? null : index;
+				}}
+			/>
 			<EnginePanel />
 			<CoachPanel />
 		</div>
