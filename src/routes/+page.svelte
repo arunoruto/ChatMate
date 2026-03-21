@@ -495,13 +495,29 @@
 						<p class="font-mono text-[10px] uppercase tracking-[0.24em] text-zinc-500">ChatMate</p>
 						<h1 class="font-display text-lg font-semibold text-zinc-900">Chess Training Desk</h1>
 					</div>
-					<button
-						type="button"
-						onclick={() => (settingsOpen = true)}
-						class="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
-					>
-						Settings
-					</button>
+					<div class="flex items-center gap-2">
+						<a
+							href="https://github.com/arunoruto/ChatMate"
+							target="_blank"
+							rel="noreferrer"
+							class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-300 bg-white text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-900"
+							aria-label="Open ChatMate repository on GitHub"
+						>
+							<svg viewBox="0 0 24 24" class="h-4 w-4" aria-hidden="true">
+								<path
+									d="M12 2C6.48 2 2 6.59 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .08 1.53 1.06 1.53 1.06.9 1.58 2.35 1.13 2.92.86.09-.67.35-1.13.64-1.39-2.22-.26-4.56-1.15-4.56-5.11 0-1.13.39-2.06 1.03-2.79-.11-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.07A9.3 9.3 0 0 1 12 6.48c.85 0 1.71.12 2.51.36 1.9-1.35 2.74-1.07 2.74-1.07.55 1.41.21 2.45.1 2.71.64.73 1.03 1.66 1.03 2.79 0 3.97-2.34 4.85-4.57 5.11.36.32.68.94.68 1.89 0 1.36-.01 2.45-.01 2.78 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.25C22 6.59 17.52 2 12 2z"
+									fill="currentColor"
+								></path>
+							</svg>
+						</a>
+						<button
+							type="button"
+							onclick={() => (settingsOpen = true)}
+							class="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
+						>
+							Settings
+						</button>
+					</div>
 				</div>
 			</div>
 			<MoveQualityCard
