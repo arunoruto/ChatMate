@@ -1,22 +1,19 @@
-import type { EngineAnalyzeResponse } from '$lib/engine/client';
+/**
+ * Thin client for OpenAI-compatible chat completion endpoints (Ollama, LM Studio, OpenRouter,
+ * Groq, vLLM, ...). Everything runs in the browser; there is no server component.
+ */
 
-export type CoachProvider = 'ollama' | 'openai_compatible';
+import type { ChatMessage } from './prompts';
+import { BROWSER_MODELS, isWebGpuAvailable } from './webllm';
 
-export interface CoachAnalyzeRequest {
-	fen: string;
-	history: string[];
-	engine: EngineAnalyzeResponse;
-	provider: CoachProvider;
-	baseUrl: string;
-	model?: string;
-	token?: string;
-	promptTemplate?: string;
-}
+/** `browser` runs a small model locally through WebLLM; the other two call an HTTP endpoint. */
+export type CoachProvider = 'ollama' | 'openai_compatible' | 'browser';
 
-export interface CoachAnalyzeResponse {
-	model: string;
-	analysis: string;
-}
+export const PROVIDER_LABEL: Record<CoachProvider, string> = {
+	ollama: 'Ollama',
+	openai_compatible: 'OpenAI-compatible',
+	browser: 'In-browser (WebLLM)'
+};
 
 export interface CoachModelListResponse {
 	url: string;
@@ -29,10 +26,27 @@ export interface CoachConnectionResult {
 	message: string;
 }
 
-function normalizeBaseUrl(input: string) {
+export interface StreamChatOptions {
+	baseUrl: string;
+	model: string;
+	token?: string;
+	messages: ChatMessage[];
+	temperature?: number;
+	signal?: AbortSignal;
+	/** Called with each new text chunk as it arrives. */
+	onToken?: (chunk: string) => void;
+}
+
+export interface StreamChatResult {
+	model: string;
+	content: string;
+}
+
+export const DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
+
+export function normalizeBaseUrl(input: string) {
 	const raw = input.trim();
-	const fallback = 'http://127.0.0.1:11434';
-	const target = raw || fallback;
+	const target = raw || DEFAULT_BASE_URL;
 
 	try {
 		const url = new URL(target);
@@ -42,35 +56,10 @@ function normalizeBaseUrl(input: string) {
 
 		url.search = '';
 		url.hash = '';
-		const normalized = `${url.origin}${url.pathname}`.replace(/\/$/, '');
-		return normalized;
+		return `${url.origin}${url.pathname}`.replace(/\/(v1\/?)?$/, '');
 	} catch {
 		throw new Error('Invalid API base URL');
 	}
-}
-
-function buildPrompt(
-	template: string | undefined,
-	fen: string,
-	history: string[],
-	engine: EngineAnalyzeResponse
-) {
-	const topLines = (engine.lines ?? [])
-		.slice(0, 3)
-		.map((line) => `#${line.multipv} ${line.pv.join(' ')}`)
-		.join('\n');
-
-	const recentMoves = history.slice(-10).join(' ') || '(start)';
-	const fallback =
-		'Explain why the best move is strong, compare top lines, and give one practical training tip.';
-	const source = (template?.trim() || fallback).slice(0, 6000);
-
-	return source
-		.replaceAll('{{fen}}', fen)
-		.replaceAll('{{recentMoves}}', recentMoves)
-		.replaceAll('{{engineDepth}}', String(engine.depth))
-		.replaceAll('{{bestMove}}', engine.bestMove ?? 'n/a')
-		.replaceAll('{{topLines}}', topLines || '(none)');
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
@@ -78,87 +67,169 @@ function authHeaders(token: string | undefined): Record<string, string> {
 		return {};
 	}
 
-	return {
-		Authorization: `Bearer ${token.trim()}`
-	};
+	return { Authorization: `Bearer ${token.trim()}` };
 }
 
-export async function analyzeWithCoach(payload: CoachAnalyzeRequest) {
-	const baseUrl = normalizeBaseUrl(payload.baseUrl);
-	const model = payload.model?.trim();
-	if (!model) {
-		throw new Error('Please select or enter a model');
+async function readErrorDetail(response: Response) {
+	try {
+		const data = (await response.clone().json()) as { error?: { message?: string } | string };
+		if (typeof data.error === 'string') {
+			return data.error;
+		}
+		return data.error?.message ?? '';
+	} catch {
+		return (await response.text().catch(() => '')).slice(0, 300);
 	}
+}
 
-	const prompt = buildPrompt(payload.promptTemplate, payload.fen, payload.history, payload.engine);
-	const endpoint = `${baseUrl}/v1/chat/completions`;
+/**
+ * Stream a chat completion. Falls back to a non-streaming parse if the server answers with a
+ * plain JSON body (some proxies ignore `stream: true`).
+ */
+export async function streamChatCompletion(options: StreamChatOptions): Promise<StreamChatResult> {
+	const baseUrl = normalizeBaseUrl(options.baseUrl);
+	const model = options.model.trim();
+	if (!model) {
+		throw new Error('Please select or enter a model in Settings');
+	}
 
 	let response: Response;
 	try {
-		response = await fetch(endpoint, {
+		response = await fetch(`${baseUrl}/v1/chat/completions`, {
 			method: 'POST',
 			headers: {
 				'content-type': 'application/json',
-				...authHeaders(payload.token)
+				...authHeaders(options.token)
 			},
 			body: JSON.stringify({
 				model,
-				messages: [
-					{
-						role: 'user',
-						content: prompt
-					}
-				],
-				temperature: 0.4
-			})
+				messages: options.messages,
+				temperature: options.temperature ?? 0.3,
+				stream: true
+			}),
+			signal: options.signal
 		});
-	} catch {
-		throw new Error(`Cannot reach coach API at ${baseUrl}`);
+	} catch (error) {
+		if (error instanceof DOMException && error.name === 'AbortError') {
+			throw error;
+		}
+		throw new Error(
+			`Cannot reach the coach API at ${baseUrl}. Is the server running and is CORS allowed for this origin?`
+		);
 	}
 
 	if (!response.ok) {
-		let detail = '';
-		try {
-			const data = (await response.json()) as { error?: { message?: string } };
-			detail = data.error?.message || '';
-		} catch {
-			detail = await response.text().catch(() => '');
-		}
-
+		const detail = await readErrorDetail(response);
 		if (response.status === 401) {
-			throw new Error('Unauthorized: check API token');
+			throw new Error('Unauthorized: check the API token');
 		}
-
+		if (response.status === 404 && detail.toLowerCase().includes('model')) {
+			throw new Error(`Model "${model}" was not found on the server`);
+		}
 		throw new Error(`Coach request failed (${response.status})${detail ? `: ${detail}` : ''}`);
 	}
 
-	const data = (await response.json()) as {
-		model?: string;
-		choices?: Array<{ message?: { content?: string } }>;
-	};
-
-	const analysis = data.choices?.[0]?.message?.content?.trim() || '';
-	if (!analysis) {
-		throw new Error('Coach returned no analysis text');
+	const contentType = response.headers.get('content-type') ?? '';
+	if (!contentType.includes('text/event-stream') || !response.body) {
+		const data = (await response.json()) as {
+			model?: string;
+			choices?: Array<{ message?: { content?: string } }>;
+		};
+		const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+		if (!content) {
+			throw new Error('Coach returned no text');
+		}
+		options.onToken?.(content);
+		return { model: data.model ?? model, content };
 	}
 
-	return {
-		model: data.model ?? model,
-		analysis
-	} satisfies CoachAnalyzeResponse;
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = '';
+	let content = '';
+	let reportedModel = model;
+
+	const handleEvent = (payload: string) => {
+		if (!payload || payload === '[DONE]') {
+			return;
+		}
+
+		let json: {
+			model?: string;
+			choices?: Array<{ delta?: { content?: string | null }; message?: { content?: string } }>;
+			error?: { message?: string } | string;
+		};
+		try {
+			json = JSON.parse(payload);
+		} catch {
+			return;
+		}
+
+		if (json.error) {
+			const message = typeof json.error === 'string' ? json.error : json.error.message;
+			throw new Error(message || 'Coach stream returned an error');
+		}
+
+		if (json.model) {
+			reportedModel = json.model;
+		}
+
+		const delta = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content ?? '';
+		if (delta) {
+			content += delta;
+			options.onToken?.(delta);
+		}
+	};
+
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+
+		buffer += decoder.decode(value, { stream: true });
+		const events = buffer.split(/\r?\n\r?\n/);
+		buffer = events.pop() ?? '';
+
+		for (const event of events) {
+			for (const line of event.split(/\r?\n/)) {
+				if (line.startsWith('data:')) {
+					handleEvent(line.slice(5).trim());
+				}
+			}
+		}
+	}
+
+	if (buffer.trim()) {
+		for (const line of buffer.split(/\r?\n/)) {
+			if (line.startsWith('data:')) {
+				handleEvent(line.slice(5).trim());
+			}
+		}
+	}
+
+	if (!content.trim()) {
+		throw new Error('Coach returned no text');
+	}
+
+	return { model: reportedModel, content };
 }
 
 export async function fetchCoachModels(provider: CoachProvider, baseUrlRaw: string, token?: string) {
+	if (provider === 'browser') {
+		return {
+			url: baseUrlRaw,
+			models: BROWSER_MODELS.map((model) => model.id),
+			warning: isWebGpuAvailable() ? null : 'WebGPU is not available in this browser.'
+		} satisfies CoachModelListResponse;
+	}
+
 	const baseUrl = normalizeBaseUrl(baseUrlRaw);
 	const endpoint = provider === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/v1/models`;
 
 	let response: Response;
 	try {
-		response = await fetch(endpoint, {
-			headers: {
-				...authHeaders(token)
-			}
-		});
+		response = await fetch(endpoint, { headers: { ...authHeaders(token) } });
 	} catch {
 		throw new Error(`Cannot reach API at ${baseUrl}`);
 	}
@@ -168,7 +239,7 @@ export async function fetchCoachModels(provider: CoachProvider, baseUrlRaw: stri
 			return {
 				url: baseUrl,
 				models: [],
-				warning: 'Model listing unavailable. Enter model name manually.'
+				warning: 'Model listing unavailable. Enter the model name manually.'
 			} satisfies CoachModelListResponse;
 		}
 
@@ -179,8 +250,7 @@ export async function fetchCoachModels(provider: CoachProvider, baseUrlRaw: stri
 	if (provider === 'ollama') {
 		const payload = (await response.json()) as { models?: Array<{ name?: string; model?: string }> };
 		const models = (payload.models ?? [])
-			.map((entry) => entry.name || entry.model || '')
-			.map((name) => name.trim())
+			.map((entry) => (entry.name || entry.model || '').trim())
 			.filter((name) => name.length > 0)
 			.sort((a, b) => a.localeCompare(b));
 
@@ -189,36 +259,33 @@ export async function fetchCoachModels(provider: CoachProvider, baseUrlRaw: stri
 
 	const payload = (await response.json()) as { data?: Array<{ id?: string }> };
 	const models = (payload.data ?? [])
-		.map((entry) => entry.id || '')
-		.map((name) => name.trim())
+		.map((entry) => (entry.id || '').trim())
 		.filter((name) => name.length > 0)
 		.sort((a, b) => a.localeCompare(b));
 
 	return {
 		url: baseUrl,
 		models,
-		warning: models.length ? null : 'No models were returned. Enter model name manually.'
+		warning: models.length ? null : 'No models were returned. Enter the model name manually.'
 	} satisfies CoachModelListResponse;
 }
 
-export async function testCoachConnection(provider: CoachProvider, baseUrlRaw: string, token?: string) {
+export async function testCoachConnection(
+	provider: CoachProvider,
+	baseUrlRaw: string,
+	token?: string
+): Promise<CoachConnectionResult> {
+	if (provider === 'browser') {
+		return isWebGpuAvailable()
+			? { ok: true, message: 'WebGPU is available' }
+			: { ok: false, message: 'WebGPU is not available in this browser' };
+	}
+
 	const baseUrl = normalizeBaseUrl(baseUrlRaw);
 
 	try {
-		if (provider === 'ollama') {
-			const response = await fetch(`${baseUrl}/api/tags`);
-			if (!response.ok) {
-				return { ok: false, message: `Ollama /api/tags failed (${response.status})` };
-			}
-
-			return { ok: true, message: 'Connection successful' };
-		}
-
-		const response = await fetch(`${baseUrl}/v1/models`, {
-			headers: {
-				...authHeaders(token)
-			}
-		});
+		const endpoint = provider === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/v1/models`;
+		const response = await fetch(endpoint, { headers: { ...authHeaders(token) } });
 		if (response.ok) {
 			return { ok: true, message: 'Connection successful' };
 		}
@@ -227,7 +294,7 @@ export async function testCoachConnection(provider: CoachProvider, baseUrlRaw: s
 			return { ok: false, message: 'Unauthorized: check API token' };
 		}
 
-		return { ok: false, message: `Model endpoint returned ${response.status}` };
+		return { ok: false, message: `Endpoint returned ${response.status}` };
 	} catch {
 		return { ok: false, message: `Cannot reach API at ${baseUrl}` };
 	}

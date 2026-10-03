@@ -1,4 +1,4 @@
-import { Chess, type Square } from 'chess.js';
+import { Chess, type PieceSymbol, type Square } from 'chess.js';
 import type { GameState, LastMove, MoveRequest } from './types';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
@@ -37,6 +37,35 @@ export class ChessGameService {
 
 	getPiece(square: Square) {
 		return this.game.get(square) ?? null;
+	}
+
+	/** True when moving from→to is a legal pawn promotion (so the UI must ask which piece). */
+	isPromotion(from: Square, to: Square) {
+		return this.game
+			.moves({ square: from, verbose: true })
+			.some((move) => move.to === to && Boolean(move.promotion));
+	}
+
+	/** Load an arbitrary position (used by the analysis board). Returns false when the FEN is invalid. */
+	loadFen(fen: string): boolean {
+		try {
+			this.game.load(fen);
+		} catch {
+			return false;
+		}
+
+		this.lastMove = null;
+		this.clearSelection();
+		return true;
+	}
+
+	/** Undo `count` plies in one go. */
+	undoPlies(count: number): GameState {
+		let state = this.getState();
+		for (let i = 0; i < count; i += 1) {
+			state = this.undo();
+		}
+		return state;
 	}
 
 	selectSquare(square: Square): GameState {
@@ -92,7 +121,7 @@ export class ChessGameService {
 		});
 	}
 
-	moveFromSelection(targetSquare: Square): GameState {
+	moveFromSelection(targetSquare: Square, promotion: PieceSymbol = 'q'): GameState {
 		if (!this.selectedSquare) {
 			return this.getState();
 		}
@@ -102,13 +131,11 @@ export class ChessGameService {
 			return this.getState();
 		}
 
-		const nextState = this.move({
+		return this.move({
 			from: this.selectedSquare,
 			to: targetSquare,
-			promotion: 'q'
+			promotion
 		});
-
-		return nextState;
 	}
 
 	undo(): GameState {
@@ -139,6 +166,11 @@ export class ChessGameService {
 
 	setOrientation(orientation: 'white' | 'black'): GameState {
 		this.orientation = orientation;
+		return this.getState();
+	}
+
+	deselect(): GameState {
+		this.clearSelection();
 		return this.getState();
 	}
 

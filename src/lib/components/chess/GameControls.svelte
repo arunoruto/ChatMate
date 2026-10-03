@@ -1,48 +1,36 @@
 <script lang="ts">
+	import type { Square } from 'chess.js';
 	import { gameStore } from '$lib/stores/game';
 	import { sessionStore } from '$lib/stores/session';
+	import { trainer } from '$lib/stores/trainer';
 
 	const game = $derived($gameStore);
 	const session = $derived($sessionStore);
 
+	const inLookMode = $derived(
+		session.started && session.appMode === 'training' && session.trainingPhase === 'look'
+	);
+
 	function resetGame() {
-		if (session.started) {
-			const confirmed = window.confirm('Reset current game and unlock settings?');
+		if (session.started && game.history.length > 0) {
+			const confirmed = window.confirm('Reset the current game? Settings will be unlocked.');
 			if (!confirmed) {
 				return;
 			}
 		}
 
-		gameStore.reset();
-		sessionStore.stop();
-	}
-
-	function undoMove() {
-		if (!session.started) {
-			return;
-		}
-		gameStore.undo();
-	}
-
-	function flipBoard() {
-		if (!session.started) {
-			return;
-		}
-		gameStore.flipOrientation();
-	}
-
-	function startGame() {
-		const playerColor = sessionStore.start();
-		gameStore.setOrientation(playerColor);
+		trainer.reset();
 	}
 
 	function stopGame() {
-		const confirmed = window.confirm('Stop the current game and unlock settings?');
-		if (!confirmed) {
-			return;
+		if (game.history.length > 0) {
+			const confirmed = window.confirm('Stop the current game and unlock settings? The position stays on the board.');
+			if (!confirmed) {
+				return;
+			}
 		}
 
-		sessionStore.stop();
+		trainer.stop();
 	}
 
 	function commitPreviewMove() {
@@ -50,91 +38,79 @@
 			return;
 		}
 
-		gameStore.moveUci(`${session.previewMove.from}${session.previewMove.to}`);
-		sessionStore.clearPreviewMove();
-	}
-
-	function cancelPreviewMove() {
-		sessionStore.clearPreviewMove();
-	}
-
-	function switchTrainingPhase(phase: 'move' | 'look') {
-		sessionStore.setTrainingPhase(phase);
+		const { from, to } = session.previewMove;
+		void trainer.playerMove(from as Square, to as Square);
 	}
 </script>
 
 <section class="rounded-2xl border border-zinc-300/70 bg-white/80 p-4 shadow-lg shadow-zinc-900/5 backdrop-blur">
-	<h2 class="font-display text-lg text-zinc-900">Game Controls</h2>
-	<p class="mt-1 text-sm text-zinc-600">Manage board state while engine and coach integrations are added.</p>
-	{#if session.started}
-		<p class="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-			You are playing as <span class="font-semibold">{session.playerColor}</span>.
-			{game.status.turn === (session.playerColor === 'white' ? 'w' : 'b') ? 'Your turn.' : "Computer is thinking..."}
+	<div class="flex items-center justify-between gap-2">
+		<h2 class="font-display text-lg text-zinc-900">Game</h2>
+		<p class="text-xs text-zinc-500">
+			{session.appMode === 'training' ? 'Training vs computer' : 'Analysis board'}
 		</p>
-	{/if}
+	</div>
 
 	{#if session.appMode === 'training'}
-		<div class="mt-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
-			<p class="text-[11px] uppercase tracking-wide text-zinc-500">Training Phase</p>
-			<div class="mt-2 grid grid-cols-2 gap-2">
-				<button
-					type="button"
-					onclick={() => switchTrainingPhase('move')}
-					class={`rounded-md px-3 py-2 text-sm font-semibold transition ${
-						session.trainingPhase === 'move'
-							? 'bg-emerald-700 text-white'
-							: 'bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100'
-					}`}
-				>
-					Move
-				</button>
-				<button
-					type="button"
-					onclick={() => switchTrainingPhase('look')}
-					class={`rounded-md px-3 py-2 text-sm font-semibold transition ${
-						session.trainingPhase === 'look'
-							? 'bg-cyan-700 text-white'
-							: 'bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100'
-					}`}
-				>
-					Look
-				</button>
-			</div>
+		<div class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
+			<button
+				type="button"
+				onclick={() => sessionStore.setTrainingPhase('move')}
+				class={`rounded-md px-3 py-1.5 text-sm font-semibold transition ${
+					session.trainingPhase === 'move'
+						? 'bg-emerald-700 text-white'
+						: 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'
+				}`}
+				title="Click a piece, then a square, to move immediately"
+			>
+				Move
+			</button>
+			<button
+				type="button"
+				onclick={() => sessionStore.setTrainingPhase('look')}
+				class={`rounded-md px-3 py-1.5 text-sm font-semibold transition ${
+					session.trainingPhase === 'look'
+						? 'bg-cyan-700 text-white'
+						: 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'
+				}`}
+				title="Preview a move and the opponent's replies before committing"
+			>
+				Look
+			</button>
 		</div>
 	{/if}
 
-	<div class="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+	<div class="mt-3 grid grid-cols-3 gap-2">
 		{#if !session.started}
 			<button
 				type="button"
-				onclick={startGame}
-				class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 sm:col-span-3"
+				onclick={() => void trainer.start()}
+				class="col-span-3 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600"
 			>
-				Play (Lock Settings)
+				{session.appMode === 'training' ? 'Play' : 'Start analysis'}
 			</button>
 		{:else}
 			<button
 				type="button"
 				onclick={stopGame}
-				class="rounded-lg bg-zinc-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-700 sm:col-span-3"
+				class="col-span-3 rounded-lg bg-zinc-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-700"
 			>
-				Stop (Unlock Settings)
+				Stop (unlock settings)
 			</button>
 		{/if}
 
 		<button
 			type="button"
-			class="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-800"
-			onclick={undoMove}
-			disabled={!session.started || game.history.length === 0}
+			class="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:bg-zinc-400"
+			onclick={() => void trainer.undo()}
+			disabled={!session.started || game.history.length === 0 || session.computerThinking}
 		>
 			Undo
 		</button>
 		<button
 			type="button"
 			class="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-500"
-			onclick={flipBoard}
-			disabled={!session.started}
+			onclick={() => gameStore.flipOrientation()}
 		>
 			Flip
 		</button>
@@ -146,22 +122,22 @@
 			Reset
 		</button>
 
-		{#if session.started && session.appMode === 'training' && session.trainingPhase === 'look'}
+		{#if inLookMode}
 			<button
 				type="button"
 				onclick={commitPreviewMove}
-				disabled={!session.previewMove}
-				class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:bg-zinc-400 sm:col-span-2"
+				disabled={!session.previewMove || session.computerThinking}
+				class="col-span-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:bg-zinc-400"
 			>
-				Commit preview move
+				Play previewed move
 			</button>
 			<button
 				type="button"
-				onclick={cancelPreviewMove}
+				onclick={() => sessionStore.clearPreviewMove()}
 				disabled={!session.previewMove}
-				class="rounded-lg bg-zinc-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-600 disabled:cursor-not-allowed disabled:bg-zinc-400 sm:col-span-1"
+				class="rounded-lg bg-zinc-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-zinc-600 disabled:cursor-not-allowed disabled:bg-zinc-400"
 			>
-				Cancel preview
+				Cancel
 			</button>
 		{/if}
 	</div>

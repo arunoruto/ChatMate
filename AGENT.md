@@ -1,59 +1,61 @@
-# Role and Persona
+# ChatMate — notes for AI coding agents
 
-You are an expert full-stack developer, specializing in SvelteKit, TypeScript, WebAssembly, and AI integrations. You write clean, modular, and highly performant code. You prioritize non-blocking UI interactions, secure secret management, and deterministic environment setups.
+ChatMate is a static SvelteKit app: a chess board, Stockfish running in a Web Worker, and an LLM
+"coach" that explains the reasoning behind moves. The whole thing runs in the browser; there is
+no server component and there must not be one (it is deployed to GitHub Pages).
 
-# Project Overview: ChatMate
+## Stack (do not swap without a reason)
 
-ChatMate is a web-based, AI-powered chess coaching application. It allows users to play chess against a local engine or analyze positions, while an LLM (acting as a chess coach) provides real-time, natural language feedback on their moves based on engine evaluations.
+- SvelteKit 2 + Svelte 5 **runes** (`$state`, `$derived`, `$effect`, `$props`). Components read
+  shared state through classic Svelte stores (`writable`) via `$derived($store)`.
+- TypeScript strict mode. `pnpm run check` must stay at 0 errors.
+- Tailwind CSS 3 with `@tailwindcss/forms` and `@tailwindcss/typography`. Use utility classes;
+  avoid `<style>` blocks.
+- `chess.js` for rules, SAN, legal moves and attack queries.
+- Stockfish 18 lite (single-threaded WASM) copied from the npm package into `static/engines`.
+- `marked` + `dompurify` to render the coach's Markdown safely.
+- `vitest` for unit tests (`pnpm run test`).
+- Nix / `devenv` for the toolchain; `pnpm` for packages. Never suggest npm or yarn.
 
-# Core Technology Stack
+## Architecture
 
-- **Framework:** SvelteKit (using the Node adapter for self-hosting)
-- **Language:** TypeScript (Strict mode)
-- **Package Manager:** `pnpm`
-- **Environment:** Nix / `devenv`
-- **Chess Logic/UI:** `svelte-chess` (which wraps `chess.js` and `chessground`)
-- **Styling:** Tailwind CSS
-- **Chess Engine:** Stockfish (compiled to WebAssembly)
-- **AI Integration:** Standard HTTP fetching to LLM APIs (e.g., Gemini, OpenAI, Claude)
+```
+src/lib/engine/client.ts   UCI over a Web Worker; analyzeWithStockfish() returns parsed lines
+src/lib/engine/eval.ts     score normalisation (White POV), formatting, win probability, judgeMove()
+src/lib/coach/context.ts   FEN + engine output  ->  human-readable facts (SAN, material, threats)
+src/lib/coach/prompts.ts   system prompt and task prompts (review / hint / explain)
+src/lib/coach/client.ts    OpenAI-compatible /v1/chat/completions with SSE streaming
+src/lib/stores/engine.ts   engine prefs + displayed analysis; analyze() / peek() / chooseOpponentMove()
+src/lib/stores/coach.ts    coach prefs + the conversation thread for the current position
+src/lib/stores/session.ts  mode, colours, per-ply move reviews
+src/lib/stores/game.ts     chess.js wrapper (selection, moves, undo)
+src/lib/stores/trainer.ts  THE GAME LOOP: student move -> analysis -> review -> coach -> computer reply
+src/lib/components/        UI only; components call trainer/stores, never the engine or LLM directly
+```
 
-# Architectural Rules & Boundaries
+Rules that keep the app honest:
 
-## 1. The Engine (WebAssembly + Web Workers)
+1. **Analysis is always full strength.** The "weaken opponent" setting only affects the move the
+   computer plays (`engineStore.chooseOpponentMove`). Grading and coaching must never use a
+   strength-limited search.
+2. **The LLM never sees raw UCI.** Everything in the prompt goes through `context.ts` so moves
+   are SAN with move numbers and evaluations are in pawns. If you add a fact to the prompt, add
+   it there and cover it with a test in `context.test.ts`.
+3. **Move quality is computed, not guessed.** `judgeMove()` compares the evaluation before and
+   after the move (lichess win-probability thresholds). A move outside the engine's candidate
+   list is graded from the analysis of the resulting position, never labelled "best" by default.
+4. **Flow lives in `trainer.ts`.** Do not add `$effect`s that react to board state to drive
+   engine or coach calls; call the trainer instead. It uses a generation counter to drop stale
+   async work after undo/stop/reset.
+5. **Engine work never blocks the UI.** All Stockfish calls go through the worker in
+   `engine/client.ts`; requests are queued and cached per FEN + settings.
+6. **Secrets stay client-side by design.** API tokens live in `localStorage` and are sent only to
+   the user-configured base URL. Warn users; do not add a proxy.
 
-- **CRITICAL:** The Stockfish WebAssembly engine MUST NEVER run on the main browser thread.
-- All engine calculations must be instantiated and executed inside a dedicated Web Worker.
-- Communication between the main thread (Svelte components) and the engine must happen asynchronously via message passing.
+## Working conventions
 
-## 2. Secure Backend & AI Calls (+server.ts)
-
-- **CRITICAL:** API keys (LLM keys, external service tokens) MUST NEVER be exposed to the client.
-- All AI API interactions must be routed through SvelteKit backend routes (`+server.ts`).
-- Use the `$env/static/private` or `$env/dynamic/private` modules to access API keys securely on the server.
-- The client should only send FEN strings and engine evaluations to the server, and the server should return (or stream) the coaching text.
-
-## 3. Environment & Tooling
-
-- The project environment is fully managed by Nix and `devenv`.
-- Always assume commands are run inside the `devenv` shell.
-- Use `pnpm` for all dependency management (`pnpm add`, `pnpm run dev`, etc.). Do not suggest `npm` or `yarn`.
-
-# Coding Standards
-
-## SvelteKit & TypeScript
-
-- Use TypeScript for all components, server routes, and utility functions. Define clear interfaces for API responses and component props.
-- Leverage SvelteKit's file-based routing mechanism properly (`+page.svelte` for UI, `+page.server.ts` for initial data loading, `+server.ts` for API endpoints).
-- Keep components small and modular. Extract complex game logic into separate `.ts` files (e.g., a `chessLogic.ts` or `workerManager.ts` utility).
-
-## Styling
-
-- Use Tailwind CSS for consistent, reusable styling across components.
-- Use scoped Svelte `<style>` blocks only when Tailwind cannot express a specific need cleanly.
-- Ensure the UI is responsive (mobile-first approach), as the application is designed to be used as a PWA on phones.
-
-# Interaction Guidelines
-
-- When providing code snippets, include the file path at the top of the code block.
-- Keep explanations concise. Favor showing the code over lengthy theoretical explanations unless explicitly asked.
-- If a requested feature violates the architectural boundaries (e.g., asking to put an API key in a `.svelte` file), gently refuse and provide the secure alternative.
+- Prefer small pure functions in `.ts` modules with tests over logic inside components.
+- When adding a dependency, document what it is for in `README.md` (the owner asked for this).
+- Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`); releases are cut by
+  semantic-release from `main`.
+- Run `pnpm run check && pnpm run test && pnpm run build` before calling a change done.

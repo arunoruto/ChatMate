@@ -19,6 +19,8 @@ export interface EngineAnalyzeLine {
 }
 
 export interface EngineAnalyzeResponse {
+	/** FEN that was analysed. */
+	fen: string;
 	bestMove: string | null;
 	depth: number;
 	scoreCp: number | null;
@@ -37,6 +39,7 @@ let worker: Worker | null = null;
 let initialized = false;
 let initPromise: Promise<void> | null = null;
 let analyzeQueue: Promise<unknown> = Promise.resolve();
+let needsNewGame = true;
 
 function buildEngineScriptUrl() {
 	const normalizedBase = base ? (base.startsWith('/') ? base : `/${base}`) : '';
@@ -195,6 +198,7 @@ export async function analyzeWithStockfish(payload: EngineAnalyzeRequest) {
 
 					cleanup();
 					resolve({
+						fen: payload.fen,
 						bestMove,
 						depth: bestDepth || lines[0]?.depth || 0,
 						scoreCp: scoreCp ?? lines[0]?.scoreCp ?? null,
@@ -212,11 +216,21 @@ export async function analyzeWithStockfish(payload: EngineAnalyzeRequest) {
 				sfWorker.postMessage(`setoption name UCI_Elo value ${elo}`);
 			}
 			sfWorker.postMessage(`setoption name MultiPV value ${multiPv}`);
-			sfWorker.postMessage('ucinewgame');
+			if (needsNewGame) {
+				// Only clear the hash table when a new game starts; keeping it between moves of the
+				// same game makes consecutive searches noticeably faster.
+				sfWorker.postMessage('ucinewgame');
+				needsNewGame = false;
+			}
 			sfWorker.postMessage(`position fen ${payload.fen}`);
 			sfWorker.postMessage(`go depth ${depth} movetime ${movetimeMs}`);
 		});
 	});
+}
+
+/** Tell the engine the next search belongs to a fresh game (clears transposition tables). */
+export function resetStockfishGame() {
+	needsNewGame = true;
 }
 
 export async function checkStockfishHealth() {

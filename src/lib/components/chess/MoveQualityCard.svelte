@@ -1,36 +1,22 @@
 <script lang="ts">
 	import { engineLineColor } from '$lib/engine/line-colors';
+	import { formatScore, QUALITY_GLYPH, QUALITY_LABEL, type MoveQuality } from '$lib/engine/eval';
+	import type { PreviewLine, PreviewReview } from '$lib/engine/preview';
+	import { qualityTone } from '$lib/engine/quality-ui';
 	import { sessionStore } from '$lib/stores/session';
-
-	type PreviewReview = {
-		candidateMove: string;
-		evalLossCp: number | null;
-		quality: 'best' | 'good' | 'inaccuracy' | 'mistake';
-		opponentTopMoves: string[];
-	};
-
-	type PreviewOpponentLine = {
-		moveUci: string;
-		pv: string[];
-		depth: number;
-		scoreCp: number | null;
-		scoreMate: number | null;
-	};
 
 	let {
 		previewReview = null,
-		previewOpponentLines = [],
-		previewTurnCode = 'w',
-		previewOpponentLoading = false,
+		previewLines = [],
+		previewLoading = false,
 		pinnedLookArrowIndex = null,
 		highlightedLookArrowIndex = null,
 		onHoverPreviewLine = (_index: number | null) => {},
 		onTogglePinnedPreviewLine = (_index: number) => {}
 	}: {
 		previewReview?: PreviewReview | null;
-		previewOpponentLines?: PreviewOpponentLine[];
-		previewTurnCode?: 'w' | 'b';
-		previewOpponentLoading?: boolean;
+		previewLines?: PreviewLine[];
+		previewLoading?: boolean;
 		pinnedLookArrowIndex?: number | null;
 		highlightedLookArrowIndex?: number | null;
 		onHoverPreviewLine?: (index: number | null) => void;
@@ -38,178 +24,114 @@
 	} = $props();
 
 	const session = $derived($sessionStore);
+	const inLookMode = $derived(session.appMode === 'training' && session.trainingPhase === 'look');
+	const lastReview = $derived(
+		session.lastReviewPly !== null ? (session.reviews[session.lastReviewPly] ?? null) : null
+	);
 
-	const qualityTone = $derived.by(() => {
-		const quality =
-			session.appMode === 'training' && session.trainingPhase === 'look'
-				? previewReview?.quality
-				: session.lastPlayerMoveReview?.quality;
-
-		switch (quality) {
-			case 'best':
-				return 'border-emerald-300 bg-emerald-50 text-emerald-800';
-			case 'good':
-				return 'border-sky-300 bg-sky-50 text-sky-800';
-			case 'inaccuracy':
-				return 'border-amber-300 bg-amber-50 text-amber-800';
-			case 'mistake':
-				return 'border-rose-300 bg-rose-50 text-rose-800';
-			default:
-				return 'border-zinc-300 bg-zinc-50 text-zinc-700';
-		}
-	});
-
-	function normalizeToWhitePov(value: number, turnCode: 'w' | 'b') {
-		return turnCode === 'w' ? value : -value;
-	}
-
-	function previewLineScore(line: PreviewOpponentLine) {
-		if (line.scoreMate !== null) {
-			const normalized = normalizeToWhitePov(line.scoreMate, previewTurnCode);
-			return `M${normalized > 0 ? '+' : ''}${normalized}`;
+	function cpLossText(cpLoss: number | null) {
+		if (cpLoss === null) {
+			return null;
 		}
 
-		if (line.scoreCp !== null) {
-			const normalized = normalizeToWhitePov(line.scoreCp, previewTurnCode);
-			return (normalized / 100).toFixed(2);
-		}
-
-		return 'n/a';
-	}
-
-	function lineColor(index: number) {
-		return engineLineColor(index);
-	}
-
-	function isHighlighted(index: number) {
-		return highlightedLookArrowIndex === index;
-	}
-
-	function isPinned(index: number) {
-		return pinnedLookArrowIndex === index;
+		return `${(cpLoss / 100).toFixed(2)} pawns lost`;
 	}
 </script>
 
 <section class="rounded-2xl border border-zinc-300/70 bg-white/80 p-4 shadow-lg shadow-zinc-900/5 backdrop-blur">
-	<h2 class="font-display text-lg text-zinc-900">Your Move Quality</h2>
+	<h2 class="font-display text-lg text-zinc-900">Move Quality</h2>
 
 	{#if !session.started}
-		<p class="mt-2 text-sm text-zinc-600">Start a game to evaluate your moves against Stockfish candidates.</p>
-	{:else if session.appMode === 'training' && session.trainingPhase === 'look'}
+		<p class="mt-2 text-sm text-zinc-600">Start a game to grade your moves against Stockfish.</p>
+	{:else if inLookMode}
 		{#if previewReview}
-			<div class={`mt-3 rounded-lg border px-3 py-3 text-sm ${qualityTone}`}>
-				<p class="text-xs uppercase tracking-wide">Look preview · {previewReview.quality}</p>
-				<p class="mt-1">
-					Candidate move <span class="font-mono">{previewReview.candidateMove}</span>
+			<div class={`mt-3 rounded-lg border px-3 py-3 text-sm ${qualityTone(previewReview.judgement.quality)}`}>
+				<p class="text-xs uppercase tracking-wide">
+					Preview · {QUALITY_LABEL[previewReview.judgement.quality]} {QUALITY_GLYPH[previewReview.judgement.quality]}
 				</p>
-				{#if previewReview.evalLossCp !== null}
-					<p class="mt-1 text-xs">Estimated loss vs best: {previewReview.evalLossCp} cp</p>
-				{/if}
-				{#if previewReview.opponentTopMoves.length}
-					<p class="mt-2 text-xs">Likely opponent replies:</p>
-					<p class="mt-1 font-mono text-xs">{previewReview.opponentTopMoves.join(' · ')}</p>
-				{:else if previewOpponentLoading}
-					<p class="mt-2 text-xs text-zinc-600">Analyzing opponent replies...</p>
-				{/if}
+				<p class="mt-1">
+					If you play <span class="font-mono font-semibold">{previewReview.candidateSan}</span>
+					{#if previewReview.bestSan && previewReview.judgement.quality !== 'best'}
+						(engine prefers <span class="font-mono font-semibold">{previewReview.bestSan}</span>)
+					{/if}
+				</p>
+				<p class="mt-1 font-mono text-xs">
+					{formatScore(previewReview.evalBefore)} → {formatScore(previewReview.evalAfter)}
+					{#if cpLossText(previewReview.judgement.cpLoss)}
+						· {cpLossText(previewReview.judgement.cpLoss)}
+					{/if}
+				</p>
 
 				<div class="mt-3 rounded-md border border-zinc-200/80 bg-white/70 px-2 py-2">
 					<div class="flex items-center justify-between gap-2">
-						<p class="text-[11px] uppercase tracking-wide text-zinc-500">Preview top lines</p>
-						<p class="text-[10px] text-zinc-500">White POV</p>
+						<p class="text-[11px] uppercase tracking-wide text-zinc-500">Opponent's likely replies</p>
+						{#if pinnedLookArrowIndex !== null}
+							<p class="text-[10px] font-medium text-zinc-700">Pinned #{pinnedLookArrowIndex + 1}</p>
+						{/if}
 					</div>
-					{#if previewOpponentLines.length}
-						<div class="mt-2 rounded border border-zinc-200/80 bg-zinc-50/90 px-2 py-1.5">
-							<div class="flex items-center justify-between gap-2">
-								<p class="text-[10px] uppercase tracking-wide text-zinc-500">Line legend</p>
-								{#if pinnedLookArrowIndex !== null}
-									<p class="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-700">
-										<svg viewBox="0 0 16 16" class="h-3 w-3" aria-hidden="true">
-											<path d="M5 2h6v2l-1 1v3l2 2v1H4v-1l2-2V5L5 4V2zm2 10h2v2H7v-2z" fill="currentColor"></path>
-										</svg>
-										Pinned: #{pinnedLookArrowIndex + 1}
-									</p>
-								{/if}
-							</div>
-							<div class="mt-1 flex flex-wrap gap-1.5">
-								{#each previewOpponentLines as _line, index (`legend-${index}`)}
-									<button
-										type="button"
-										onmouseenter={() => onHoverPreviewLine(index)}
-										onfocus={() => onHoverPreviewLine(index)}
-										onmouseleave={() => onHoverPreviewLine(null)}
-										onblur={() => onHoverPreviewLine(null)}
-										onclick={() => onTogglePinnedPreviewLine(index)}
-										class={`rounded-full border px-2 py-0.5 text-[10px] font-mono transition ${
-											isHighlighted(index)
-												? 'border-zinc-900 bg-zinc-900 text-white'
-												: 'border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500'
-										}`}
-									>
-										<span class="mr-1 inline-block h-2 w-2 rounded-full align-middle" style={`background:${lineColor(index)}`}></span>
-										#{index + 1}
-										{#if isPinned(index)}
-											<svg viewBox="0 0 16 16" class="ml-1 inline h-2.5 w-2.5 align-text-top" aria-hidden="true">
-												<path d="M5 2h6v2l-1 1v3l2 2v1H4v-1l2-2V5L5 4V2zm2 10h2v2H7v-2z" fill="currentColor"></path>
-											</svg>
-										{/if}
-									</button>
-								{/each}
-							</div>
-						</div>
+					{#if previewLines.length}
 						<ol class="mt-2 space-y-1.5">
-							{#each previewOpponentLines as line, index (`${line.moveUci}-${index}`)}
+							{#each previewLines as line, index (`${line.moveUci}-${index}`)}
 								<li>
 									<button
 										type="button"
 										class={`w-full rounded border px-2 py-1.5 text-left transition ${
-											isHighlighted(index)
+											highlightedLookArrowIndex === index
 												? 'border-zinc-900 bg-zinc-900/5 ring-1 ring-zinc-900/20'
 												: 'border-zinc-200/80 bg-white hover:border-zinc-500/80'
 										}`}
-										style={`border-left: 4px solid ${lineColor(index)}`}
+										style={`border-left: 4px solid ${engineLineColor(index)}`}
 										onmouseenter={() => onHoverPreviewLine(index)}
 										onfocus={() => onHoverPreviewLine(index)}
 										onmouseleave={() => onHoverPreviewLine(null)}
 										onblur={() => onHoverPreviewLine(null)}
 										onclick={() => onTogglePinnedPreviewLine(index)}
 									>
-										<p class="font-mono text-[11px] text-zinc-600">
-											<span class="inline-block h-2 w-2 rounded-full align-middle" style={`background:${lineColor(index)}`}></span>
-											 #{index + 1} · d{line.depth} · {previewLineScore(line)}
+										<p class="font-mono text-[11px] text-zinc-700">
+											<span class="inline-block h-2 w-2 rounded-full align-middle" style={`background:${engineLineColor(index)}`}></span>
+											<span class="font-semibold">{line.moveSan}</span> · {formatScore(line.score)} · d{line.depth}
+											{#if pinnedLookArrowIndex === index}
+												<span class="ml-1 text-[10px] text-zinc-500">pinned</span>
+											{/if}
 										</p>
-										<p class="mt-0.5 break-words font-mono text-[11px] text-zinc-700">{line.pv.join(' ') || '-'}</p>
+										<p class="mt-0.5 break-words font-mono text-[11px] text-zinc-600">{line.pvSan || '-'}</p>
 									</button>
 								</li>
 							{/each}
 						</ol>
-					{:else if previewOpponentLoading}
-						<p class="mt-2 text-xs text-zinc-600">Loading preview lines...</p>
+					{:else if previewLoading}
+						<p class="mt-2 text-xs text-zinc-600">Analysing replies…</p>
 					{:else}
-						<p class="mt-2 text-xs text-zinc-600">No preview lines yet.</p>
+						<p class="mt-2 text-xs text-zinc-600">No replies yet.</p>
 					{/if}
 				</div>
 			</div>
 		{:else}
-			<p class="mt-2 text-sm text-zinc-600">Select a legal destination to preview move quality immediately.</p>
+			<p class="mt-2 text-sm text-zinc-600">Select a piece and a destination to preview the move before committing it.</p>
 		{/if}
-	{:else if !session.lastPlayerMoveReview}
-		<p class="mt-2 text-sm text-zinc-600">Make your first move to receive quality feedback.</p>
+	{:else if !lastReview}
+		<p class="mt-2 text-sm text-zinc-600">Make a move to see how it compares with the engine's choice.</p>
 	{:else}
-		<div class={`mt-3 rounded-lg border px-3 py-3 text-sm ${qualityTone}`}>
-			<p class="text-xs uppercase tracking-wide">{session.lastPlayerMoveReview.quality}</p>
+		{@const facts = lastReview.facts}
+		<div class={`mt-3 rounded-lg border px-3 py-3 text-sm ${qualityTone(facts.judgement.quality)}`}>
+			<div class="flex items-baseline justify-between gap-2">
+				<p class="text-xs uppercase tracking-wide">{QUALITY_LABEL[facts.judgement.quality]}</p>
+				<p class="font-display text-lg leading-none">{QUALITY_GLYPH[facts.judgement.quality]}</p>
+			</div>
 			<p class="mt-1">
-				Move <span class="font-mono">{session.lastPlayerMoveReview.playedMove}</span>
-				{#if session.lastPlayerMoveReview.playedRank}
-					was rank #{session.lastPlayerMoveReview.playedRank} of {session.lastPlayerMoveReview.totalCandidates}
+				You played <span class="font-mono font-semibold">{facts.playedSan}</span>
+				{#if facts.bestSan && facts.judgement.quality !== 'best'}
+					· best was <span class="font-mono font-semibold">{facts.bestSan}</span>
 				{/if}
 			</p>
-			{#if session.lastPlayerMoveReview.evalLossCp !== null}
-				<p class="mt-1 text-xs">Estimated loss: {session.lastPlayerMoveReview.evalLossCp} cp</p>
-			{/if}
-			{#if session.lastPlayerMoveReview.bestMove}
-				<p class="mt-1 text-xs">
-					Best move: <span class="font-mono">{session.lastPlayerMoveReview.bestMove}</span>
-				</p>
+			<p class="mt-1 font-mono text-xs">
+				{formatScore(facts.evalBefore)} → {formatScore(facts.evalAfter)}
+				{#if cpLossText(facts.judgement.cpLoss)}
+					· {cpLossText(facts.judgement.cpLoss)}
+				{/if}
+			</p>
+			{#if facts.opponentBestReplySan}
+				<p class="mt-1 text-xs">Expect <span class="font-mono font-semibold">{facts.opponentBestReplySan}</span> in reply.</p>
 			{/if}
 		</div>
 	{/if}

@@ -1,8 +1,10 @@
-import { writable } from 'svelte/store';
+import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import {
 	analyzeWithStockfish,
 	checkStockfishHealth,
+	resetStockfishGame,
+	type EngineAnalyzeRequest,
 	type EngineAnalyzeResponse
 } from '$lib/engine/client';
 
@@ -10,12 +12,14 @@ type EngineStatus = 'idle' | 'analyzing' | 'ready' | 'error';
 
 export interface EngineState {
 	status: EngineStatus;
+	/** Full-strength analysis of `fen` (what the panels, arrows and coach use). */
 	analysis: EngineAnalyzeResponse | null;
 	error: string | null;
 	fen: string | null;
 	depth: number;
 	movetimeMs: number;
 	multiPv: number;
+	/** Opponent strength limiting. Never applied to analysis, only to the computer's own moves. */
 	limitStrength: boolean;
 	elo: number;
 	health: {
@@ -25,8 +29,8 @@ export interface EngineState {
 	};
 }
 
-const DEFAULT_DEPTH = 12;
-const DEFAULT_MOVETIME = 800;
+const DEFAULT_DEPTH = 14;
+const DEFAULT_MOVETIME = 1200;
 const DEFAULT_MULTI_PV = 3;
 const DEFAULT_ELO = 1500;
 const ENGINE_PREFS_KEY = 'chatmate.engine.prefs.v1';
@@ -47,6 +51,8 @@ const defaultPrefs: EnginePrefs = {
 	elo: DEFAULT_ELO
 };
 
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
 function readPersistedPrefs(): EnginePrefs {
 	if (!browser) {
 		return defaultPrefs;
@@ -60,11 +66,11 @@ function readPersistedPrefs(): EnginePrefs {
 
 		const parsed = JSON.parse(raw) as Partial<EnginePrefs>;
 		return {
-			depth: Math.min(Math.max(parsed.depth ?? defaultPrefs.depth, 1), 24),
-			movetimeMs: Math.min(Math.max(parsed.movetimeMs ?? defaultPrefs.movetimeMs, 50), 10000),
-			multiPv: Math.min(Math.max(parsed.multiPv ?? defaultPrefs.multiPv, 1), 5),
+			depth: clamp(parsed.depth ?? defaultPrefs.depth, 1, 24),
+			movetimeMs: clamp(parsed.movetimeMs ?? defaultPrefs.movetimeMs, 50, 10000),
+			multiPv: clamp(parsed.multiPv ?? defaultPrefs.multiPv, 1, 5),
 			limitStrength: Boolean(parsed.limitStrength ?? defaultPrefs.limitStrength),
-			elo: Math.min(Math.max(parsed.elo ?? defaultPrefs.elo, 1320), 3190)
+			elo: clamp(parsed.elo ?? defaultPrefs.elo, 1320, 3190)
 		};
 	} catch {
 		return defaultPrefs;
@@ -87,26 +93,20 @@ function persistPrefs(state: EngineState) {
 	localStorage.setItem(ENGINE_PREFS_KEY, JSON.stringify(payload));
 }
 
-const persistedPrefs = readPersistedPrefs();
+function initialState(): EngineState {
+	const prefs = readPersistedPrefs();
+	return {
+		status: 'idle',
+		analysis: null,
+		error: null,
+		fen: null,
+		...prefs,
+		health: { ok: false, message: 'unchecked', lastCheckedAt: null }
+	};
+}
 
-const initialState: EngineState = {
-	status: 'idle',
-	analysis: null,
-	error: null,
-	fen: null,
-	depth: persistedPrefs.depth,
-	movetimeMs: persistedPrefs.movetimeMs,
-	multiPv: persistedPrefs.multiPv,
-	limitStrength: persistedPrefs.limitStrength,
-	elo: persistedPrefs.elo,
-	health: {
-		ok: false,
-		message: 'unchecked',
-		lastCheckedAt: null
-	}
-};
-
-const { subscribe, update, set } = writable<EngineState>(initialState);
+const store = writable<EngineState>(initialState());
+const { subscribe, update, set } = store;
 
 function updateAndPersist(mutator: (state: EngineState) => EngineState) {
 	update((state) => {
@@ -117,69 +117,54 @@ function updateAndPersist(mutator: (state: EngineState) => EngineState) {
 }
 
 let requestCounter = 0;
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 const analysisCache = new Map<string, EngineAnalyzeResponse>();
+const inFlight = new Map<string, Promise<EngineAnalyzeResponse>>();
 
-function cacheKey(fen: string, depth: number, movetimeMs: number, multiPv: number) {
-	return `${fen}__d${depth}__t${movetimeMs}__m${multiPv}`;
+function cacheKey(request: Required<Omit<EngineAnalyzeRequest, 'limitStrength' | 'elo'>>) {
+	return `${request.fen}__d${request.depth}__t${request.movetimeMs}__m${request.multiPv}`;
 }
 
-async function runAnalysis(fen: string, requestId: number) {
-	update((state) => ({ ...state, status: 'analyzing', error: null, fen }));
-
-	try {
-		let config = initialState;
-		update((state) => {
-			config = state;
-			return state;
-		});
-
-		const key = `${cacheKey(fen, config.depth, config.movetimeMs, config.multiPv)}__ls${config.limitStrength ? 1 : 0}__elo${config.elo}`;
-		const cached = analysisCache.get(key);
-		if (cached) {
-			if (requestId !== requestCounter) {
-				return;
-			}
-
-			update((state) => ({ ...state, status: 'ready', analysis: cached, error: null, fen }));
-			return;
+function rememberResult(key: string, analysis: EngineAnalyzeResponse) {
+	analysisCache.set(key, analysis);
+	if (analysisCache.size > 300) {
+		const firstKey = analysisCache.keys().next().value;
+		if (firstKey) {
+			analysisCache.delete(firstKey);
 		}
-
-		const analysis = await analyzeWithStockfish({
-			fen,
-			depth: config.depth,
-			movetimeMs: config.movetimeMs,
-			multiPv: config.multiPv,
-			limitStrength: config.limitStrength,
-			elo: config.elo
-		});
-
-		analysisCache.set(key, analysis);
-		if (analysisCache.size > 200) {
-			const firstKey = analysisCache.keys().next().value;
-			if (firstKey) {
-				analysisCache.delete(firstKey);
-			}
-		}
-
-		if (requestId !== requestCounter) {
-			return;
-		}
-
-		update((state) => ({ ...state, status: 'ready', analysis, error: null, fen }));
-	} catch (error) {
-		if (requestId !== requestCounter) {
-			return;
-		}
-
-		update((state) => ({
-			...state,
-			status: 'error',
-			error: error instanceof Error ? error.message : 'Engine analysis failed',
-			analysis: null,
-			fen
-		}));
 	}
+}
+
+/** Full-strength search, cached and de-duplicated. Does not touch the displayed state. */
+function searchFullStrength(fen: string): Promise<EngineAnalyzeResponse> {
+	const config = get(store);
+	const request = {
+		fen,
+		depth: config.depth,
+		movetimeMs: config.movetimeMs,
+		multiPv: config.multiPv
+	};
+	const key = cacheKey(request);
+
+	const cached = analysisCache.get(key);
+	if (cached) {
+		return Promise.resolve(cached);
+	}
+
+	const pending = inFlight.get(key);
+	if (pending) {
+		return pending;
+	}
+
+	const promise = analyzeWithStockfish({ ...request, limitStrength: false })
+		.then((analysis) => {
+			rememberResult(key, analysis);
+			return analysis;
+		})
+		.finally(() => {
+			inFlight.delete(key);
+		});
+	inFlight.set(key, promise);
+	return promise;
 }
 
 export const engineStore = {
@@ -188,62 +173,93 @@ export const engineStore = {
 		const result = await checkStockfishHealth();
 		update((state) => ({
 			...state,
-			health: {
-				ok: result.ok,
-				message: result.message,
-				lastCheckedAt: Date.now()
-			}
+			health: { ok: result.ok, message: result.message, lastCheckedAt: Date.now() }
 		}));
+		return result.ok;
 	},
 	setDepth(depth: number) {
-		updateAndPersist((state) => ({ ...state, depth: Math.min(Math.max(depth, 1), 24) }));
+		updateAndPersist((state) => ({ ...state, depth: clamp(depth, 1, 24) }));
 	},
 	setMoveTime(movetimeMs: number) {
-		updateAndPersist((state) => ({ ...state, movetimeMs: Math.min(Math.max(movetimeMs, 50), 10000) }));
+		updateAndPersist((state) => ({ ...state, movetimeMs: clamp(movetimeMs, 50, 10000) }));
 	},
 	setMultiPv(multiPv: number) {
-		updateAndPersist((state) => ({ ...state, multiPv: Math.min(Math.max(multiPv, 1), 5) }));
+		updateAndPersist((state) => ({ ...state, multiPv: clamp(multiPv, 1, 5) }));
 	},
 	setLimitStrength(limitStrength: boolean) {
 		updateAndPersist((state) => ({ ...state, limitStrength }));
 	},
 	setElo(elo: number) {
-		updateAndPersist((state) => ({ ...state, elo: Math.min(Math.max(elo, 1320), 3190) }));
+		updateAndPersist((state) => ({ ...state, elo: clamp(elo, 1320, 3190) }));
 	},
-	analyzeNow(fen: string) {
-		if (debounceTimer) {
-			clearTimeout(debounceTimer);
-			debounceTimer = null;
-		}
 
+	/**
+	 * Analyse `fen` at full strength and show the result in the UI (unless a newer request has
+	 * superseded it). Resolves with the analysis either way so callers can await it.
+	 */
+	async analyze(fen: string): Promise<EngineAnalyzeResponse | null> {
 		const requestId = ++requestCounter;
-		void runAnalysis(fen, requestId);
+		update((state) => ({ ...state, status: 'analyzing', error: null, fen }));
+
+		try {
+			const analysis = await searchFullStrength(fen);
+			if (requestId === requestCounter) {
+				update((state) => ({ ...state, status: 'ready', analysis, error: null, fen }));
+			}
+			return analysis;
+		} catch (error) {
+			if (requestId === requestCounter) {
+				update((state) => ({
+					...state,
+					status: 'error',
+					error: error instanceof Error ? error.message : 'Engine analysis failed',
+					analysis: null,
+					fen
+				}));
+			}
+			return null;
+		}
 	},
-	clear() {
-		if (debounceTimer) {
-			clearTimeout(debounceTimer);
-			debounceTimer = null;
+
+	/** Full-strength analysis without changing what is displayed (used for move previews). */
+	peek(fen: string): Promise<EngineAnalyzeResponse> {
+		return searchFullStrength(fen);
+	},
+
+	/**
+	 * Pick a move for the computer opponent. Uses the strength limit when enabled, otherwise just
+	 * reuses the full-strength search (cached when the position was already analysed).
+	 */
+	async chooseOpponentMove(fen: string): Promise<string | null> {
+		const config = get(store);
+		if (!config.limitStrength) {
+			const analysis = await searchFullStrength(fen);
+			return analysis.bestMove;
 		}
 
+		const analysis = await analyzeWithStockfish({
+			fen,
+			depth: Math.min(config.depth, 12),
+			movetimeMs: Math.min(config.movetimeMs, 1500),
+			multiPv: 1,
+			limitStrength: true,
+			elo: config.elo
+		});
+		return analysis.bestMove;
+	},
+
+	/** Forget the displayed analysis (e.g. when a new game starts). */
+	newGame() {
+		requestCounter += 1;
+		resetStockfishGame();
+		update((state) => ({ ...state, status: 'idle', analysis: null, error: null, fen: null }));
+	},
+
+	clear() {
 		requestCounter += 1;
 		analysisCache.clear();
-		set({
-			...initialState,
-			depth: readPersistedPrefs().depth,
-			movetimeMs: readPersistedPrefs().movetimeMs,
-			multiPv: readPersistedPrefs().multiPv,
-			limitStrength: readPersistedPrefs().limitStrength,
-			elo: readPersistedPrefs().elo
-		});
-	},
-	analyzePosition(fen: string, debounceMs = 250) {
-		if (debounceTimer) {
-			clearTimeout(debounceTimer);
-		}
-
-		const requestId = ++requestCounter;
-		debounceTimer = setTimeout(() => {
-			void runAnalysis(fen, requestId);
-		}, debounceMs);
+		inFlight.clear();
+		resetStockfishGame();
+		set(initialState());
 	}
 };
